@@ -2,6 +2,8 @@ import { SettlementCalculator } from '../services/SettlementCalculator';
 import { Trip } from '../domain/Trip';
 import type { ParticipantBalance } from '../domain/Trip';
 import type { TripStorage } from '../storage/TripStorage';
+import { RemoteTripStorage } from '../storage/RemoteTripStorage';
+import type { TripSnapshot } from '../domain/Trip';
 import { formatMoney, parseMoneyToKopecks } from '../utils/money';
 import { escapeHtml } from '../utils/html';
 
@@ -112,6 +114,8 @@ export class App {
       await this.start();
     } else if (action === 'retry-save') {
       await this.save();
+    } else if (action === 'share-party') {
+      await this.shareParty();
     }
   }
 
@@ -127,6 +131,45 @@ export class App {
     } finally {
       this.isSaving = false;
       this.render();
+    }
+  }
+    /** Пришёл снимок от другого гостя — перерисовываем экран. */
+  applyRemoteSnapshot(snapshot: TripSnapshot): void {
+    if (this.status !== 'ready') return;
+    const active = document.activeElement;
+    // Не затираем то, что человек печатает прямо сейчас
+    if (active instanceof HTMLInputElement
+      || active instanceof HTMLSelectElement
+      || active instanceof HTMLTextAreaElement) {
+      return;
+    }
+    this.trip = Trip.fromSnapshot(snapshot);
+    this.saveError = '';
+    this.render();
+  }
+
+  /** Создаёт общую вечеринку и копирует ссылку в буфер обмена. */
+  private async shareParty(): Promise<void> {
+    const partyId = crypto.randomUUID();
+    try {
+      await new RemoteTripStorage(partyId).save(this.trip.toSnapshot());
+      const link = `${window.location.origin}${window.location.pathname}#p=${partyId}`;
+      let copied = true;
+      try {
+        await navigator.clipboard.writeText(link);
+      } catch {
+        copied = false;
+      }
+      window.prompt(
+        copied
+          ? 'Готово! Ссылка скопирована — скинь её друзьям в чат:'
+          : 'Скопируй ссылку вручную и скинь друзьям в чат:',
+        link,
+      );
+      window.location.hash = `#p=${partyId}`;
+      window.location.reload();
+    } catch (error) {
+      window.alert(this.getErrorMessage(error, 'Не удалось создать общую вечеринку.'));
     }
   }
 
@@ -199,8 +242,10 @@ export class App {
             <span class="brand-mark">½</span>
             <span class="brand-name">пополам<span>.</span></span>
           </a>
+
           <div class="topbar-right">
-            <span class="storage-indicator"><span class="status-dot"></span> Данные сохраняются в этом браузере</span>
+            <span class="storage-indicator"><span class="status-dot"></span> ${this.storage instanceof RemoteTripStorage ? 'Общий режим: все видят изменения сразу' : 'Данные сохраняются в этом браузере'}</span>
+            ${this.storage instanceof RemoteTripStorage ? '' : '<button class="button button-primary" data-action="share-party" type="button">Открыть общий доступ</button>'}
             <span class="avatar-mini">${this.trip.participantCount}</span>
           </div>
         </header>
